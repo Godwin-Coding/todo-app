@@ -31,9 +31,41 @@ func helloHandler(w http.ResponseWriter, r *http.Request) {
 // GET /api/tasks
 func listTasks(w http.ResponseWriter, r *http.Request) {
 	//handler that lists all current tasks
-	mu.Lock()         // new requests comes in when the method is called, lock so that other requests wait for the current request to be handled first
-	defer mu.Unlock() // unlock when the function returns so that we can accept the next request
-	writeJSON(w, http.StatusOK, tasks)
+
+	/*
+	db.Query runs SQL that returns many rows.
+	r.Context() is the request's own context. If the client disconnects halfway through, Go cancels the query instead of wasting the database's time. Always pass r.Context() in handlers.
+	The columns are named explicitly instead of *, so their order is guaranteed to match the Scan below.
+	ORDER BY id makes the order predictable. Without it, Postgres may return rows in any order.
+	rows is a cursor that you step through one row at a time.
+	*/
+	rows, err := db.Query(r.Context(), "SELECT id, title, done FROM tasks ORDER BY id")
+	if err != nil {
+		serverError(w, err)
+		return
+	}
+	defer rows.Close() // gives the borrowed connection back to the pool once done. cannot forget this or the connections leak and the pool runs dry and every request hangs
+
+	result := []Task{} // empty slice to collect all the tasks
+	for rows.Next() { // moves to the next row and returns true or false based on whether there's still rows
+		var t Task // create an empty Task t for this row for us to eventually append to result
+		err := rows.Scan(&t.ID, &t.Title, &t.Done) // copy the current rows columns into the variable t in order, returns an error if there's an error in the process
+		if err != nil {  // error when trying to copy the contents over to t, likely due to type mismatches or NULL values that are not allowed
+			serverError(w, err)
+			return
+		}
+		result = append(result, t)
+	}
+	/* 
+	error in the process of scanning the rows, likely due to a connection loss
+	if there's a connection issue while rows.Next() is running, the error is saved inside the row that is currentlyt being scanned and the method will return false, so we do not know if the false that is returned is truly from rows running out or connection issues, calling rows.Err()  allows us to check the rows themselves to see if there is an error saved into the rows, and if so, we can confirm the false being returned is from a server error
+	*/
+	if err := rows.Err(); err != nil {  
+		serverError(w, err)
+		return 
+	}
+
+	writeJSON(w, http.StatusOK, result)
 }
 
 // POST /api/tasks 		body: {"title": "Learn Go"}
@@ -66,12 +98,26 @@ func createTask(w http.ResponseWriter, r *http.Request) {
 
 	// step 3. if everything is ok, then make the task
 
-	// lock only now because decoding and validating dont touch shared data. we want to let the requests wait for as little as possible
-	mu.Lock()
-	defer mu.Unlock()
-	task := Task{ID: nextID, Title: input.Title, Done: false}
-	nextID++
-	tasks = append(tasks, task) // append returns the object
+	var task Task // empty task to be written into
+
+	/*
+	QueryRow returns exactly one row, doesnt return an error
+	$1 is a placeholder. pgx sends the SQL and the value separately, and Postgres slots input.Title in safely.
+		If the client sent {"title": "Learn Go"}, then input.Title is "Learn Go", and Postgres runs the equivalent of: 
+			INSERT INTO tasks (title) VALUES ('Learn Go') RETURNING id, title, done
+		Never build SQL by joining strings, as in "... VALUES ('" + input.Title + "')". A user could send a title like '); DROP TABLE tasks; -- and run their own SQL against your database. That attack is called SQL injection, and placeholders make it impossible
+	.Scan(&task.ID, &task.Title, &task.Done) is the part that would return an error if there is one
+	RETURNING sends back the new row, so we learn the id SERIAL generated
+	*/
+	err := db.QueryRow(r.Context(),
+		"INSERT INTO tasks (title) VALUES ($1) RETURNING id, title, done",
+		input.Title, //will fill the $1 placeholder
+		).Scan(&task.ID, &task.Title, &task.Done) 
+
+	if err != nil {
+		serverError(w, err)
+		return
+	}
 
 	// step 4. make the JSON response
 	writeJSON(w, http.StatusCreated, task) // 201 = "created"

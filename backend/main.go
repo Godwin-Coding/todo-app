@@ -9,6 +9,14 @@ import (
 
 
 func main() {
+	dbURL := "postgres://todo:todo@localhost:5432/todo"
+	if err := connectDB(dbURL) ; err != nil {
+	log.Fatal(err) // if the database is unreachable, ther server shouldnt start at all, so print the error and exit
+	}
+	defer db.Close() // closes all pooled connection when main returns
+	log.Println("Connected to database")
+
+
 	r := chi.NewRouter()                // creates empty router
 	r.Get("/api/health", healthHandler) // when GET /api/health comes in, call healthHandler
 	r.Get("/api/hello/{name}", helloHandler)
