@@ -9,7 +9,6 @@ import (
 	"github.com/go-chi/chi/v5"
 )
 
-
 func writeJSON(w http.ResponseWriter, status int, data any) {
 	//helper function to write JSON messages
 	w.Header().Set("Content-Type", "application/json")
@@ -25,6 +24,6 @@ func parseID(r *http.Request) (int, error) {
 
 func serverError(w http.ResponseWriter, err error) {
 	// helper function to deal with server errors
-	log.Printf("internal error: %v", err) // writes the real error to the terminal for debugging
+	log.Printf("internal error: %v", err)                                                             // writes the real error to the terminal for debugging
 	writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal server error"}) // client only gets generic message, should never get the database error or else itll reveal database structure to attackers
 }
